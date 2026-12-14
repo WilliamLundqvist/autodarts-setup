@@ -16,7 +16,7 @@ Enkelt **one-liner**-skript för att förbereda en headless **Autodarts**-box p�
 | Tailscale | Officiellt install-skript + `tailscale set --auto-update` |
 | Autodarts | Officiell headless-install (`curl autodarts.sh/sh/install.sh`) som användaren `pi` (eller `BOARD_USER`) |
 | Linger | `loginctl enable-linger` så användarens systemd-tjänster kan köra vid boot |
-| Autodarts-uppdatering | Systemd-timer söndag ~03:30 med `Persistent=true` (tar igen en missad körning efter uppstart, efter tidssynk) |
+| Autodarts-uppdatering | Systemd-timer söndag ~03:30 med `Persistent=true` (tar igen en missad körning efter uppstart, efter NTP-synk) |
 | (Valfritt) | `INSTALL_UVC_HACK=1` installerar [UVC-hack](https://autodarts.diy/getting-started/installation/) för flera USB-kameror |
 
 **Autodarts-tjänsten** (systemd user unit) skapas *inte* automatiskt — det gör du i Autodarts eget terminalgränssnitt under **Service**, enligt [officiell dokumentation](https://autodarts.diy/getting-started/installation/).
@@ -112,7 +112,7 @@ Förväntat är `0` och `2 (disable)`, samt land `SE`.
 | **Autodarts headless** | **Uppdateras inte automatiskt i bakgrunden** enligt [officiellt install-skript](https://autodarts.sh/sh/install.sh) — detta repo lägger till en **veckotimer** som kör `autodarts update`. Du kan även köra manuellt: `sudo -u pi -H autodarts update`. |
 | **Autodarts Desktop** | Självuppdaterande via Velopack (inte relevant för headless) |
 
-Timern `autodarts-update.timer` kör `autodarts update` söndagar runt 03:30. `Persistent=true` gör att en missad körning — Pi:n var avstängd — tas igen vid nästa uppstart. Pi:n har ingen RTC, därför startar timern efter `time-sync.target` (då bedöms om en körning missats) och tjänsten väntar på `time-sync.target` och `network-online.target`. Övrigt beteende är oförändrat, inklusive upp till 30 minuters `RandomizedDelaySec`.
+Timern `autodarts-update.timer` kör `autodarts update` söndagar runt 03:30. `Persistent=true` gör att en missad körning — Pi:n var avstängd — tas igen vid nästa uppstart. Pi:n har ingen RTC. På Bookworm startar en `OnCalendar`-timer redan efter `time-sync.target`, men det målet nås när `systemd-timesyncd` har startat och återställt senaste klockslag, innan NTP är klar. Skriptet aktiverar därför `systemd-time-wait-sync.service`. Timern drar in den tjänsten och väntar på den innan en missad körning bedöms. Uppdateringstjänsten väntar på samma synk och på `network-online.target`. Övrigt beteende är oförändrat, inklusive upp till 30 minuters `RandomizedDelaySec`.
 
 Så här ser du att uppdateringen har körts:
 

@@ -376,23 +376,53 @@ install_uvc_hack() {
   bash -c "$(curl -fsSL https://get.autodarts.com/uvc)"
 }
 
+ensure_ntp_before_calendar_timers() {
+  # Bookworm: OnCalendar timers already order After=time-sync.target, but that
+  # target is reached when systemd-timesyncd starts and restores the saved
+  # clock. It does not wait for NTP unless systemd-time-wait-sync.service is
+  # enabled (and ordered before the target). The Pi has no RTC.
+  if systemctl cat systemd-timesyncd.service >/dev/null 2>&1; then
+    if ! systemctl is-enabled --quiet systemd-timesyncd.service; then
+      log "Aktiverar systemd-timesyncd"
+      systemctl enable --now systemd-timesyncd.service \
+        || warn "Kunde inte aktivera systemd-timesyncd"
+    fi
+  else
+    warn "systemd-timesyncd saknas — väntan på NTP kan bli utan avslut"
+  fi
+
+  if ! systemctl cat systemd-time-wait-sync.service >/dev/null 2>&1; then
+    warn "systemd-time-wait-sync.service saknas — missad uppdatering kan köras innan klockan synkats"
+    return
+  fi
+  if systemctl is-enabled --quiet systemd-time-wait-sync.service; then
+    log "systemd-time-wait-sync redan aktiverad"
+  else
+    log "Aktiverar systemd-time-wait-sync (kalendertimer väntar på NTP)"
+    systemctl enable systemd-time-wait-sync.service \
+      || warn "Kunde inte aktivera systemd-time-wait-sync"
+  fi
+}
+
 install_autodarts_update_timer() {
   # Headless Autodarts does not auto-update; use weekly official CLI updater.
   # Persistent=true runs a missed Sunday job after the Pi was powered off.
-  # The Pi has no RTC, so the timer starts after time-sync.target (the missed
-  # run is evaluated then) and the service waits for time sync and network.
+  # The missed run is decided when the timer starts, so the timer itself must
+  # wait for systemd-time-wait-sync, not only order after time-sync.target.
   local unit_path="/etc/systemd/system/autodarts-update.service"
   local timer_path="/etc/systemd/system/autodarts-update.timer"
   local home
   home="$(board_home)"
+
+  ensure_ntp_before_calendar_timers
 
   log "Installerar veckovis systemd-timer för 'autodarts update'"
 
   cat > "$unit_path" <<EOF
 [Unit]
 Description=Autodarts headless update (weekly)
-After=network-online.target time-sync.target
-Wants=network-online.target
+After=network-online.target systemd-time-wait-sync.service
+Wants=network-online.target systemd-time-wait-sync.service
 
 [Service]
 Type=oneshot
@@ -407,7 +437,8 @@ EOF
   cat > "$timer_path" <<'EOF'
 [Unit]
 Description=Weekly Autodarts update (night)
-After=time-sync.target
+After=systemd-time-wait-sync.service
+Wants=systemd-time-wait-sync.service
 
 [Timer]
 OnCalendar=Sun *-*-* 03:30:00
@@ -419,8 +450,12 @@ WantedBy=timers.target
 EOF
 
   systemctl daemon-reload
-  systemctl enable --now autodarts-update.timer
-  log "Timer aktiv: systemctl status autodarts-update.timer"
+  systemctl enable autodarts-update.timer
+  # Do not block the installer on NTP. The timer still waits for
+  # systemd-time-wait-sync before it is active and before Persistent= elapses.
+  systemctl restart --no-block autodarts-update.timer \
+    || warn "Kunde inte starta autodarts-update.timer"
+  log "Timer aktiv efter NTP-synk: systemctl status autodarts-update.timer"
 }
 
 print_next_steps() {
@@ -452,7 +487,7 @@ Loggar (efter tjänsten är installerad):
 Uppdateringar:
   • OS: unattended-upgrades (säkerhet)
   • Autodarts: veckovis timer (söndag ~03:30, Persistent=true) kör \`autodarts update\`
-  • Missad körning tas igen vid nästa boot, efter tidssynk
+  • Missad körning tas igen vid nästa boot, efter NTP-synk
   • Kontroll: systemctl list-timers autodarts-update.timer
   • Kontroll: journalctl -u autodarts-update.service
   • Kontroll: sudo -u ${BOARD_USER} -H autodarts --version
